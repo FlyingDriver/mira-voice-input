@@ -80,7 +80,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 | 按住拖动 | 移动按钮位置（保存到 `~/.config/mira-voice-mic.json`） |
 | 右键 | 弹出「退出语音输入」（结束当前按钮进程） |
 
-Windows 上按钮会通过 UI Automation 实时找到输入框那一排的「展开」按钮，贴在它左侧 4px、垂直居中（输入框变高、切换 Bot 页/会话页都会跟着对齐）；按住拖动保存的是相对这个位置的偏移。找不到按钮时回退到 Mira 窗口右下角向内 `right=262, bottom=78`（像素），Linux 也使用这个固定偏移。
+Windows 上按钮会通过 UI Automation 实时找到输入框那一排的「展开」按钮，贴在它左侧 4px、垂直居中（输入框变高、切换 Bot 页/会话页都会跟着对齐）；按住拖动保存的是相对这个位置的偏移。找不到按钮时回退到 Mira 窗口右下角向内 `right=262, bottom=78`（像素）。Linux 上会实时检测 Mira 窗口底部的输入框边框来定位输入框右下角的「展开」按钮，同样贴在它左侧 4px、垂直居中（分栏、输入框变高都会跟着对齐）；检测不到时回退到固定偏移 `right=155, bottom=40`（相对 Mira 窗口内容区右下角向内，像素）。拖动后位置会被记住。
 
 ## 生命周期
 

@@ -6,6 +6,7 @@ import time
 import threading
 import tempfile
 import subprocess
+from array import array
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -19,6 +20,10 @@ import common
 
 W = 32
 H = 32
+ANCHOR_SIZE = 28
+ANCHOR_FROM_RIGHT = 67
+ANCHOR_FROM_BOTTOM = 27
+ANCHOR_GAP = 4
 
 
 class VoiceMic:
@@ -135,6 +140,124 @@ class VoiceMic:
             self.visible = False
             self.win.hide()
 
+    def _mira_window_rect(self, geom):
+        cx, cy, cw, ch = geom
+        return (cx - 16, cy - 10, cw + 32, ch + 42)
+
+    def find_anchor(self, geom):
+        wx, wy, ww, wh = self._mira_window_rect(geom)
+        scr = self.xd.screen()
+        sx_w, sx_h = scr.width_in_pixels, scr.height_in_pixels
+        x0 = max(wx + 8, 0)
+        x1 = min(wx + ww - 8, sx_w)
+        y1 = min(wy + wh - 4, sx_h - 4)
+        y0 = max(wy + int(wh * 0.4), y1 - 260)
+        if x1 - x0 < 300 or y1 - y0 < 20:
+            return None
+        w = x1 - x0
+        h = y1 - y0
+        try:
+            img = scr.root.get_image(x0, y0, w, h, X.ZPixmap, 0xffffffff)
+        except Exception:
+            return None
+        if len(img.data) != w * h * 4:
+            return None
+        data = array('I')
+        data.frombytes(img.data)
+        T = 8
+
+        def lum(x, y):
+            return (data[y * w + x] >> 8) & 255
+
+        def is_line(x, y, dx, dy):
+            v = lum(x, y)
+            a = lum(x - dx, y - dy)
+            b = lum(x + dx, y + dy)
+            return (v < a - T and v < b - T) or (v > a + T and v > b + T)
+
+        rows = []
+        for y in range(2, h - 2):
+            hits = 0
+            for x in range(20, w - 20, 8):
+                if is_line(x, y, 0, 2):
+                    hits += 1
+            if hits < 20:
+                continue
+            xs = [x for x in range(4, w - 4) if is_line(x, y, 0, 2)]
+            if not xs:
+                continue
+            st = prev = xs[0]
+            for x in xs[1:] + [None]:
+                if x is not None and x - prev <= 6:
+                    prev = x
+                else:
+                    if prev - st >= 220:
+                        rows.append((y, st, prev))
+                    if x is not None:
+                        st = prev = x
+        merged = []
+        for r in rows:
+            dup = False
+            for i, m in enumerate(merged):
+                if r[0] - m[0] <= 2 and abs(r[1] - m[1]) < 40 and abs(r[2] - m[2]) < 40:
+                    if lum((r[1] + r[2]) // 2, r[0]) < lum((m[1] + m[2]) // 2, m[0]):
+                        merged[i] = r
+                    dup = True
+                    break
+            if not dup:
+                merged.append(r)
+        cands = []
+        for yb, xa, xb in merged:
+            xr = None
+            for x in range(xb + 4, min(xb + 32, w - 3)):
+                run = bestrun = 0
+                for yy in range(yb - 6, max(yb - 80, 3), -1):
+                    if is_line(x, yy, 2, 0):
+                        run += 1
+                        if run > bestrun:
+                            bestrun = run
+                    else:
+                        run = 0
+                if bestrun >= 25:
+                    xr = x
+                    break
+            if xr is None:
+                continue
+            icx = xr - ANCHOR_FROM_RIGHT
+            icy = yb - ANCHOR_FROM_BOTTOM
+            if icy - 10 < 3 or icy + 10 >= h or icx - 8 < 3 or icx + 8 >= w:
+                continue
+            vals = []
+            for yy in range(icy - 10, icy + 10):
+                base = yy * w
+                for xx in range(icx - 8, icx + 8):
+                    vals.append((data[base + xx] >> 8) & 255)
+            vals.sort()
+            bg = vals[len(vals) // 2]
+            icon_px = 0
+            for v in vals:
+                if abs(v - bg) > 30:
+                    icon_px += 1
+            if icon_px < 30:
+                continue
+            mid = (xa + xb) // 2
+            contrast = abs((lum(mid, yb - 4) + lum(mid, yb + 4)) / 2.0 - lum(mid, yb))
+            cands.append((contrast, -(x0 + xr), x0 + xr, y0 + yb))
+        if not cands:
+            return None
+        cands.sort(reverse=True)
+        _, _, xr, yb = cands[0]
+        ax = xr - ANCHOR_FROM_RIGHT - ANCHOR_SIZE // 2
+        ay = yb - ANCHOR_FROM_BOTTOM - ANCHOR_SIZE // 2
+        return (ax, ay, ANCHOR_SIZE, ANCHOR_SIZE)
+
+    def base_pos(self, geom, anchor):
+        cx, cy, cw, ch = geom
+        if anchor:
+            ax, ay, aw, ah = anchor
+            return (ax - ANCHOR_GAP - W, ay + (ah - H) // 2)
+        return (cx + cw - self.cfg['right'] - W, cy + ch - self.cfg['bottom'] - H)
+
     def place(self, geom=None):
         if geom is None:
             geom = self.find_mira()
@@ -142,9 +265,9 @@ class VoiceMic:
             self._hide()
             return False
         self._show()
-        cx, cy, cw, ch = geom
-        x = cx + cw - self.cfg['right'] - W
-        y = cy + ch - self.cfg['bottom'] - H
+        bx, by = self.base_pos(geom, self.find_anchor(geom))
+        x = bx + int(self.cfg.get('dx', 0))
+        y = by + int(self.cfg.get('dy', 0))
         sx, sy = self.self_rect()
         if abs(sx - x) > 1 or abs(sy - y) > 1:
             self.win.move(int(x), int(y))
@@ -184,10 +307,10 @@ class VoiceMic:
         geom = self.find_mira()
         if not geom:
             return False
-        cx, cy, cw, ch = geom
         sx, sy = self.self_rect()
-        self.cfg['right'] = max(0, int(cx + cw - (sx + W)))
-        self.cfg['bottom'] = max(0, int(cy + ch - (sy + H)))
+        bx, by = self.base_pos(geom, self.find_anchor(geom))
+        self.cfg['dx'] = int(sx - bx)
+        self.cfg['dy'] = int(sy - by)
         common.save_cfg(self.cfg)
         return False
 
