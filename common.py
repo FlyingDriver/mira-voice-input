@@ -9,7 +9,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRANSCRIBE = os.path.join(HERE, 'transcribe.mjs')
 CONFIG_PATH = os.path.expanduser('~/.config/mira-voice-mic.json')
-DEFAULT_CFG = {'right': 262, 'bottom': 78}
+DEFAULT_CFG = {'right': 262, 'bottom': 78, 'dx': 0, 'dy': 0}
 LOCK_PATH = os.path.join(os.path.dirname(CONFIG_PATH), 'mira-voice-mic.lock')
 LOG_PATH = os.path.join(HERE, 'voice-mic.log')
 

@@ -16,7 +16,22 @@ import common
 
 W = 32
 H = 32
+BASE_SIZE = 32
+ANCHOR_GAP = 4
 SAMPLE_RATE = 16000
+
+try:
+    from PIL import Image, ImageDraw, ImageTk
+    HAVE_PIL = True
+except Exception:
+    HAVE_PIL = False
+
+try:
+    import uiautomation as _uia
+    HAVE_UIA = True
+except Exception:
+    _uia = None
+    HAVE_UIA = False
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
@@ -24,6 +39,11 @@ try:
     dwmapi = ctypes.WinDLL('dwmapi')
 except OSError:
     dwmapi = None
+try:
+    user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    user32.GetDpiForWindow.restype = wintypes.UINT
+except Exception:
+    pass
 
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
@@ -186,11 +206,138 @@ class VoiceMic:
         self.result_queue = queue.Queue()
         self.toast_win = None
         self.toast_job = None
+        self.anchor_rel = None
+        self._stop = threading.Event()
+        self._icon_cache = {}
+        self._photo = None
         self._build()
         self._place()
+        self._start_anchor_watch()
         self.root.after(200, self._follow)
         self.root.after(120, self._make_noactivate)
         self.root.after(80, self._poll_results)
+
+    # ---------- relative anchor (UIA) ----------
+    def _start_anchor_watch(self):
+        if not HAVE_UIA:
+            common.log('未安装 uiautomation，使用固定偏移定位')
+            return
+        t = threading.Thread(target=self._anchor_loop, daemon=True)
+        t.start()
+
+    @staticmethod
+    def _elem_rect(elem):
+        try:
+            r = elem.BoundingRectangle
+            w = int(r.right - r.left)
+            h = int(r.bottom - r.top)
+            if w <= 0 or h <= 0:
+                return None
+            return (int(r.left), int(r.top), w, h)
+        except Exception:
+            return None
+
+    def _find_composer_edit(self, win):
+        wr = win.BoundingRectangle
+        win_h = wr.bottom - wr.top
+        best = None
+        best_top = None
+        stack = [win]
+        while stack:
+            parent = stack.pop()
+            try:
+                ch = parent.GetFirstChildControl()
+            except Exception:
+                ch = None
+            while ch:
+                try:
+                    if ch.ControlTypeName == 'EditControl':
+                        r = ch.BoundingRectangle
+                        if (r.right - r.left) > 200 and (r.bottom - r.top) > 0 and r.top > wr.top + win_h * 0.55:
+                            if best_top is None or r.top > best_top:
+                                best = ch
+                                best_top = r.top
+                    stack.append(ch)
+                    ch = ch.GetNextSiblingControl()
+                except Exception:
+                    try:
+                        ch = ch.GetNextSiblingControl()
+                    except Exception:
+                        break
+        return best
+
+    def _find_anchor_elem(self):
+        if not HAVE_UIA:
+            return None
+        win = _uia.WindowControl(searchDepth=1, Name='Mira')
+        if not win.Exists(0.3):
+            return None
+        for nm in ('展开', 'Expand', '最大化', 'Maximize'):
+            try:
+                b = _uia.ButtonControl(Name=nm, searchFromControl=win, searchDepth=40)
+                if b.Exists(0.2) and self._elem_rect(b):
+                    return b
+            except Exception:
+                pass
+        edit = self._find_composer_edit(win)
+        if edit is not None:
+            try:
+                p = edit.GetParentControl()
+                if p:
+                    pr = p.BoundingRectangle
+                    mid = (pr.left + pr.right) / 2.0
+                    best = None
+                    best_left = None
+                    c = p.GetFirstChildControl()
+                    while c:
+                        try:
+                            if c.ControlTypeName == 'ButtonControl':
+                                cr = c.BoundingRectangle
+                                if (cr.right - cr.left) > 0 and (cr.bottom - cr.top) > 0 and (cr.left + cr.right) / 2.0 > mid:
+                                    if best_left is None or cr.left < best_left:
+                                        best = c
+                                        best_left = cr.left
+                        except Exception:
+                            pass
+                        c = c.GetNextSiblingControl()
+                    if best is not None:
+                        return best
+            except Exception:
+                pass
+        return None
+
+    def _anchor_loop(self):
+        try:
+            initer = getattr(_uia, 'UIAutomationInitializerInThread', None)
+            cm = initer() if initer else None
+            if cm is not None:
+                cm.__enter__()
+            elem = None
+            last_full = 0.0
+            while not self._stop.is_set():
+                now = time.time()
+                rect = self._elem_rect(elem) if elem is not None else None
+                if rect is None or now - last_full >= 10.0:
+                    elem = self._find_anchor_elem()
+                    last_full = now
+                    rect = self._elem_rect(elem) if elem is not None else None
+                self.anchor_rel = self._rel_anchor(rect) if rect else None
+                self._stop.wait(0.25)
+        except Exception as exc:
+            common.log('相对定位线程异常: ' + str(exc))
+
+    def _rel_anchor(self, rect):
+        hwnd = self.hwnd_mira
+        if not hwnd or not user32.IsWindow(hwnd):
+            hwnd = find_mira_hwnd()
+        mr = content_rect(hwnd) if hwnd else None
+        if not mr:
+            return None
+        x0, y0, cw, ch = mr
+        ax, ay, aw, ah = rect
+        if ax < x0 - 5 or ay < y0 - 5 or ax > x0 + cw + 5 or ay > y0 + ch + 5:
+            return None
+        return (ax - x0, ay - y0, aw, ah)
 
     # ---------- window ----------
     def _build(self):
@@ -260,6 +407,18 @@ class VoiceMic:
             self.visible = False
             self.root.withdraw()
 
+    def _base_pos(self, rect):
+        x0, y0, cw, ch = rect
+        anchor = self.anchor_rel
+        if anchor:
+            ax, ay, aw, ah = anchor
+            left = x0 + ax - ANCHOR_GAP - W
+            top = y0 + ay + (ah - H) / 2.0
+            return (int(round(left)), int(round(top)))
+        x = int(x0 + cw - self.cfg['right'] - W)
+        y = int(y0 + ch - self.cfg['bottom'] - H)
+        return (x, y)
+
     def _place(self, rect=None):
         if rect is None:
             rect = self._mira_rect()
@@ -267,9 +426,9 @@ class VoiceMic:
             self._hide()
             return False
         self._show()
-        x0, y0, cw, ch = rect
-        x = int(x0 + cw - self.cfg['right'] - W)
-        y = int(y0 + ch - self.cfg['bottom'] - H)
+        bx, by = self._base_pos(rect)
+        x = bx + int(self.cfg.get('dx', 0))
+        y = by + int(self.cfg.get('dy', 0))
         if (x, y) == self.pos:
             return True
         self.pos = (x, y)
@@ -315,6 +474,7 @@ class VoiceMic:
                             self.missing_since = now
                         elif now - self.missing_since >= 5.0:
                             common.log('Mira 已退出，结束')
+                            self._stop.set()
                             self.root.destroy()
                             return
         except Exception:
@@ -325,7 +485,70 @@ class VoiceMic:
     def _clear(self):
         self.cv.delete('all')
 
+    def _icon_image(self, state, hover, dark, bg, angle):
+        key = (state, hover, dark, bg, angle)
+        img = self._icon_cache.get(key)
+        if img is not None:
+            return img
+        if len(self._icon_cache) > 180:
+            self._icon_cache.clear()
+        ss = 4
+        S = max(64, int(round(W * ss)))
+        k = S / float(BASE_SIZE)
+        img = Image.new('RGB', (S, S), bg)
+        d = ImageDraw.Draw(img)
+        cx = cy = BASE_SIZE / 2.0
+        if state == 'recording':
+            r = 14.5 * k
+            d.ellipse([cx * k - r, cy * k - r, cx * k + r, cy * k + r], fill=(229, 72, 77))
+            x0, y0, x1, y1 = (cx - 4.5) * k, (cy - 4.5) * k, (cx + 4.5) * k, (cy + 4.5) * k
+            d.rounded_rectangle([x0, y0, x1, y1], radius=2.2 * k, fill=(255, 255, 255))
+        elif state == 'busy':
+            track = (58, 61, 66) if dark else (227, 230, 235)
+            spin = (124, 151, 255) if dark else (79, 110, 247)
+            r = 9.5 * k
+            w = max(2, int(round(2.0 * k)))
+            box = [cx * k - r, cy * k - r, cx * k + r, cy * k + r]
+            d.arc(box, start=0, end=359, fill=track, width=w)
+            a = angle % 360
+            d.arc(box, start=a, end=a + 243, fill=spin, width=w)
+        else:
+            if dark:
+                color = (255, 255, 255) if hover else (201, 205, 212)
+            else:
+                color = (46, 51, 59) if hover else (79, 84, 94)
+            w = max(1, int(round(1.6 * k)))
+            d.rounded_rectangle([(cx - 2.7) * k, (cy - 7.5) * k, (cx + 2.7) * k, (cy + 2.0) * k],
+                                radius=2.7 * k, outline=color, width=w)
+            d.arc([(cx - 6.4) * k, (cy - 5.9) * k, (cx + 6.4) * k, (cy + 6.9) * k],
+                  start=0, end=180, fill=color, width=w)
+            rw = w / 2.0
+            d.line([(cx * k, (cy + 6.9) * k), (cx * k, (cy + 10.0) * k)], fill=color, width=w)
+            d.ellipse([cx * k - rw, (cy + 6.9) * k - rw, cx * k + rw, (cy + 6.9) * k + rw], fill=color)
+            d.ellipse([cx * k - rw, (cy + 10.0) * k - rw, cx * k + rw, (cy + 10.0) * k + rw], fill=color)
+            d.line([((cx - 3.4) * k, (cy + 10.0) * k), ((cx + 3.4) * k, (cy + 10.0) * k)], fill=color, width=w)
+            for px in (cx - 3.4, cx + 3.4):
+                d.ellipse([px * k - rw, (cy + 10.0) * k - rw, px * k + rw, (cy + 10.0) * k + rw], fill=color)
+        img = img.resize((W, H), Image.LANCZOS)
+        self._icon_cache[key] = img
+        return img
+
     def _draw(self):
+        self._clear()
+        if HAVE_PIL:
+            try:
+                angle = 0
+                if self.state == 'busy':
+                    angle = int(round(self.spin_angle / 12.0)) * 12 % 360
+                img = self._icon_image(self.state, self.hover, self._is_dark_bg(), self.bg, angle)
+                self._photo = ImageTk.PhotoImage(img)
+                self.cv.create_image(0, 0, anchor='nw', image=self._photo)
+                return
+            except Exception as exc:
+                common.log('图标渲染失败: ' + str(exc))
+        self._draw_canvas()
+
+    def _draw_canvas(self):
         self._clear()
         cx = cy = W / 2.0
         dark = self._is_dark_bg()
@@ -429,9 +652,9 @@ class VoiceMic:
         rect = self._mira_rect()
         if not rect:
             return
-        x0, y0, cw, ch = rect
-        self.cfg['right'] = max(0, int(x0 + cw - (self.pos[0] + W)))
-        self.cfg['bottom'] = max(0, int(y0 + ch - (self.pos[1] + H)))
+        bx, by = self._base_pos(rect)
+        self.cfg['dx'] = int(self.pos[0] - bx)
+        self.cfg['dy'] = int(self.pos[1] - by)
         common.save_cfg(self.cfg)
 
     # ---------- state / recording ----------
@@ -445,7 +668,7 @@ class VoiceMic:
         if self.state != 'busy':
             self.spin_job = None
             return
-        self.spin_angle = (self.spin_angle - 14) % 360
+        self.spin_angle = (self.spin_angle - 12) % 360
         self._draw()
         self.spin_job = self.root.after(60, self._tick_spin)
 
@@ -501,8 +724,8 @@ class VoiceMic:
             self._set_state('idle')
             return
         common.log('结束录音 ' + str(len(raw)) + ' bytes')
-        self._set_state('busy')
         self.spin_angle = 0
+        self._set_state('busy')
         threading.Thread(target=self._worker, args=(path,), daemon=True).start()
 
     def _worker(self, path):
@@ -587,12 +810,14 @@ class VoiceMic:
 
     def _quit(self):
         try:
+            self._stop.set()
             self.root.destroy()
         except Exception:
             pass
 
 
 def main():
+    global W, H
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
@@ -600,7 +825,19 @@ def main():
             ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
-    common.log('启动')
+    scale = 1.0
+    try:
+        hwnd = find_mira_hwnd()
+        if hwnd:
+            dpi = int(user32.GetDpiForWindow(hwnd))
+            if dpi > 0:
+                scale = dpi / 96.0
+    except Exception:
+        pass
+    if abs(scale - 1.0) > 0.01:
+        W = max(16, int(round(BASE_SIZE * scale)))
+        H = W
+    common.log('启动 scale=%.2f size=%dx%d pil=%s uia=%s' % (scale, W, H, HAVE_PIL, HAVE_UIA))
     VoiceMic()
     tk.mainloop()
 

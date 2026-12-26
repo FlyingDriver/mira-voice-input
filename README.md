@@ -33,7 +33,7 @@ sudo apt install -y python3-gi gir1.2-gtk-3.0 python3-xlib alsa-utils
 ### Windows 额外依赖
 
 - Python 3（安装时勾选 `tcl/tk` 和 `Add Python to PATH`）
-- `install.ps1` 会用 `pip install --user sounddevice` 安装录音组件
+- `install.ps1` 会用 `pip install --user` 安装 `sounddevice`（录音）、`pillow`（图标抗锯齿渲染）和 `uiautomation`（相对输入框按钮定位）
 - 无需安装 node：会优先用 Mira 自带的 `Mira.exe`（以 `ELECTRON_RUN_AS_NODE=1` 方式）运行转录脚本，找不到时再找 PATH 里的 node
 
 ## 安装
@@ -62,7 +62,7 @@ cd mira-voice-input
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-也可以直接双击 `install.bat`。脚本会复制到 `%LOCALAPPDATA%\MiraVoiceInput`，在「启动」文件夹创建轻量监视脚本 `mira-voice-input-watch.vbs`（只在 Mira 运行时拉起按钮，Mira 退出后按钮自动结束）。
+也可以直接双击 `install.bat`。脚本会复制到 `%LOCALAPPDATA%\Programs\Mira\mira-voice-input`，在「启动」文件夹创建轻量监视脚本 `mira-voice-input-watch.vbs`（只在 Mira 运行时拉起按钮，Mira 退出后按钮自动结束）。
 
 卸载：
 
@@ -77,10 +77,10 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 | 左键点一下 | 开始录音（红色圆 + 白色方块） |
 | 再点一下 | 结束录音并显示旋转弧线开始识别 |
 | 识别完成 | 文字自动粘贴进当前输入框 |
-| 按住拖动 | 移动按钮位置（相对于 Mira 窗口右下角保存到 `~/.config/mira-voice-mic.json`） |
+| 按住拖动 | 移动按钮位置（保存到 `~/.config/mira-voice-mic.json`） |
 | 右键 | 弹出「退出语音输入」（结束当前按钮进程） |
 
-默认位置是 Mira 窗口内容区右下角向内 `right=262, bottom=78`（像素），即输入框右侧、展开按钮左边。如果不同系统版本下位置有点偏，拖一次就会记住。
+Windows 上按钮会通过 UI Automation 实时找到输入框那一排的「展开」按钮，贴在它左侧 4px、垂直居中（输入框变高、切换 Bot 页/会话页都会跟着对齐）；按住拖动保存的是相对这个位置的偏移。找不到按钮时回退到 Mira 窗口右下角向内 `right=262, bottom=78`（像素），Linux 也使用这个固定偏移。
 
 ## 生命周期
 
@@ -95,14 +95,14 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 
 ## 日志
 
-运行日志写在程序目录下的 `voice-mic.log`（Linux `~/.local/share/mira-voice-input/voice-mic.log`，Windows `%LOCALAPPDATA%\MiraVoiceInput\voice-mic.log`），记录每次录音大小和识别结果，排查问题时看它。
+运行日志写在程序目录下的 `voice-mic.log`（Linux `~/.local/share/mira-voice-input/voice-mic.log`，Windows `%LOCALAPPDATA%\Programs\Mira\mira-voice-input\voice-mic.log`），记录每次录音大小和识别结果，排查问题时看它。
 
 ## 目录结构
 
 ```
 voice_mic.py        入口，按系统分发
 overlay_linux.py    Linux GTK3 + Xlib 悬浮按钮、arecord 录音、XTest 粘贴
-overlay_windows.py  Windows tkinter 悬浮按钮、sounddevice 录音、SendInput 粘贴
+overlay_windows.py  Windows tkinter 悬浮按钮、Pillow 抗锯齿绘制、UI Automation 相对定位、sounddevice 录音、SendInput 粘贴
 common.py           配置读写、调用 transcribe.mjs（自动找 node / Mira 程序）
 transcribe.mjs      用 Mira 本地 sherpa-onnx 运行时和模型做离线语音识别
 install.sh          Linux 安装/卸载

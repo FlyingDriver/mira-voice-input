@@ -1,7 +1,7 @@
-param([switch]$Uninstall)
+﻿param([switch]$Uninstall)
 
 $ErrorActionPreference = 'Stop'
-$Dest = Join-Path $env:LOCALAPPDATA 'MiraVoiceInput'
+$Dest = Join-Path $env:LOCALAPPDATA 'Programs\Mira\mira-voice-input'
 $Watch = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\mira-voice-input-watch.vbs'
 $LegacyWatch = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\mira-voice-mic.vbs'
 
@@ -25,7 +25,10 @@ $cmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue
 if ($cmd) { $py = $cmd.Source }
 if (-not $py) {
   $cmd = Get-Command python.exe -ErrorAction SilentlyContinue
-  if ($cmd) { $py = Join-Path (Split-Path $cmd.Source) 'pythonw.exe' }
+  if ($cmd) {
+    $cand = (& $cmd.Source -c "import sys, os; print(os.path.join(os.path.dirname(sys.executable), 'pythonw.exe'))" 2>$null)
+    if ($cand -and (Test-Path $cand)) { $py = $cand }
+  }
 }
 if (-not $py) {
   try {
@@ -42,10 +45,20 @@ $pyExe = Join-Path (Split-Path $py) 'python.exe'
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 $files = 'voice_mic.py', 'overlay_linux.py', 'overlay_windows.py', 'common.py', 'transcribe.mjs'
 foreach ($f in $files) {
-  Copy-Item (Join-Path $PSScriptRoot $f) $Dest -Force
+  $src = Join-Path $PSScriptRoot $f
+  $dst = Join-Path $Dest $f
+  if ([System.IO.Path]::GetFullPath($src) -ne [System.IO.Path]::GetFullPath($dst)) {
+    Copy-Item $src $dst -Force
+  }
 }
 
-& $pyExe -m pip install --user --upgrade sounddevice | Out-Host
+$pipEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& $pyExe -m pip install --user --upgrade sounddevice pillow uiautomation 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+  & $pyExe -m pip install --user --break-system-packages --upgrade sounddevice pillow uiautomation 2>&1 | Out-Null
+}
+$ErrorActionPreference = $pipEap
 
 Stop-Overlay
 Remove-Item $LegacyWatch -Force -ErrorAction SilentlyContinue
