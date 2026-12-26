@@ -1,0 +1,572 @@
+#!/usr/bin/env python3
+import os
+import sys
+import time
+import array
+import queue
+import tempfile
+import threading
+import subprocess
+import ctypes
+from ctypes import wintypes
+import tkinter as tk
+
+import common
+
+W = 32
+H = 32
+SAMPLE_RATE = 16000
+
+user32 = ctypes.WinDLL('user32', use_last_error=True)
+gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
+try:
+    dwmapi = ctypes.WinDLL('dwmapi')
+except OSError:
+    dwmapi = None
+
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOOLWINDOW = 0x00000080
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [('left', wintypes.LONG), ('top', wintypes.LONG),
+                ('right', wintypes.LONG), ('bottom', wintypes.LONG)]
+
+
+if hasattr(user32, 'GetWindowLongPtrW'):
+    _GetWindowLong = user32.GetWindowLongPtrW
+    _SetWindowLong = user32.SetWindowLongPtrW
+    _GetWindowLong.argtypes = [wintypes.HWND, ctypes.c_int]
+    _GetWindowLong.restype = ctypes.c_ssize_t
+    _SetWindowLong.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    _SetWindowLong.restype = ctypes.c_ssize_t
+else:
+    _GetWindowLong = user32.GetWindowLongW
+    _SetWindowLong = user32.SetWindowLongW
+    _GetWindowLong.argtypes = [wintypes.HWND, ctypes.c_int]
+    _GetWindowLong.restype = ctypes.c_long
+    _SetWindowLong.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    _SetWindowLong.restype = ctypes.c_long
+
+gdi32.CreateDCW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p]
+gdi32.CreateDCW.restype = wintypes.HDC
+gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.GetPixel.restype = wintypes.DWORD
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+gdi32.DeleteDC.restype = wintypes.BOOL
+
+
+def find_mira_hwnd():
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def callback(hwnd, _):
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            if buf.value == 'Mira':
+                rect = content_rect(hwnd)
+                if rect:
+                    found.append((rect[2] * rect[3], hwnd))
+        except Exception:
+            pass
+        return True
+
+    user32.EnumWindows(callback, 0)
+    if not found:
+        return None
+    found.sort(reverse=True)
+    return found[0][1]
+
+
+def content_rect(hwnd):
+    try:
+        if user32.IsIconic(hwnd):
+            return None
+        cr = RECT()
+        if not user32.GetClientRect(hwnd, ctypes.byref(cr)):
+            return None
+        pt = wintypes.POINT(0, 0)
+        if not user32.ClientToScreen(hwnd, ctypes.byref(pt)):
+            return None
+        cw = cr.right - cr.left
+        ch = cr.bottom - cr.top
+        if cw <= 0 or ch <= 0:
+            return None
+        return (pt.x, pt.y, cw, ch)
+    except Exception:
+        return None
+
+
+def sample_bg(x, y):
+    points = [
+        (x - 24, y + 16),
+        (x + W + 10, y - 12),
+        (x + 16, y - 14),
+        (x - 12, y - 8),
+        (x + W + 24, y + 16),
+        (x - 8, y + H + 10),
+    ]
+    colors = []
+    hdc = None
+    try:
+        hdc = gdi32.CreateDCW('DISPLAY', None, None, None)
+        if not hdc:
+            return None
+        for px, py in points:
+            if px < 0 or py < 0:
+                continue
+            c = gdi32.GetPixel(hdc, px, py)
+            if c == 0xFFFFFFFF:
+                continue
+            colors.append(((c & 0xff), ((c >> 8) & 0xff), ((c >> 16) & 0xff)))
+    except Exception:
+        colors = []
+    finally:
+        if hdc:
+            try:
+                gdi32.DeleteDC(hdc)
+            except Exception:
+                pass
+    if not colors:
+        return None
+    best = max(set(colors), key=colors.count)
+    return best
+
+
+def resample_16k(raw_bytes, sr):
+    if abs(sr - SAMPLE_RATE) < 1:
+        return raw_bytes
+    src = array.array('h')
+    try:
+        src.frombytes(raw_bytes[:len(raw_bytes) // 2 * 2])
+    except Exception:
+        return b''
+    n_src = len(src)
+    n_dst = int(n_src * SAMPLE_RATE / sr)
+    if n_dst <= 0:
+        return b''
+    out = array.array('h', [0]) * n_dst
+    ratio = sr / float(SAMPLE_RATE)
+    for i in range(n_dst):
+        pos = i * ratio
+        i0 = int(pos)
+        frac = pos - i0
+        i1 = i0 + 1 if i0 + 1 < n_src else i0
+        out[i] = int(src[i0] * (1.0 - frac) + src[i1] * frac)
+    return out.tobytes()
+
+
+class VoiceMic:
+    def __init__(self):
+        self.cfg = common.load_cfg()
+        self.state = 'idle'
+        self.hover = False
+        self.press_root = None
+        self.drag_pos = None
+        self.dragging = False
+        self.pos = (100, 100)
+        self.hwnd_mira = None
+        self.bg = (255, 255, 255)
+        self.last_bg_sample = 0.0
+        self.spin_angle = 0
+        self.spin_job = None
+        self.rec_stream = None
+        self.rec_buf = bytearray()
+        self.rec_rate = SAMPLE_RATE
+        self.result_queue = queue.Queue()
+        self.toast_win = None
+        self.toast_job = None
+        self._build()
+        self._place()
+        self.root.after(200, self._follow)
+        self.root.after(120, self._make_noactivate)
+        self.root.after(80, self._poll_results)
+
+    # ---------- window ----------
+    def _build(self):
+        self.root = tk.Tk()
+        self.root.title('Mira Voice Input')
+        self.root.overrideredirect(True)
+        try:
+            self.root.attributes('-topmost', True)
+        except tk.TclError:
+            pass
+        self.root.geometry('%dx%d+%d+%d' % (W, H, self.pos[0], self.pos[1]))
+        self.cv = tk.Canvas(self.root, width=W, height=H, highlightthickness=0, bd=0)
+        self.cv.pack()
+        self.cv.bind('<ButtonPress-1>', self._press)
+        self.cv.bind('<B1-Motion>', self._motion)
+        self.cv.bind('<ButtonRelease-1>', self._release)
+        self.cv.bind('<Button-3>', self._menu)
+        self.cv.bind('<Enter>', self._enter)
+        self.cv.bind('<Leave>', self._leave)
+
+        self.menu = tk.Menu(self.root, tearoff=0)
+        self.menu.add_command(label='退出语音输入', command=self._quit)
+        self._apply_bg()
+        self._draw()
+
+    def _make_noactivate(self):
+        try:
+            self.root.update_idletasks()
+            hwnd = user32.GetParent(self.root.winfo_id())
+            if not hwnd:
+                hwnd = self.root.winfo_id()
+            ex = _GetWindowLong(hwnd, GWL_EXSTYLE)
+            _SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+        except Exception:
+            pass
+
+    def _apply_bg(self):
+        color = '#%02x%02x%02x' % self.bg
+        try:
+            self.root.configure(bg=color)
+            self.cv.configure(bg=color)
+        except tk.TclError:
+            pass
+
+    def _is_dark_bg(self):
+        r, g, b = self.bg
+        return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+
+    # ---------- positioning ----------
+    def _mira_rect(self):
+        hwnd = self.hwnd_mira
+        if not hwnd or not user32.IsWindow(hwnd):
+            hwnd = find_mira_hwnd()
+            self.hwnd_mira = hwnd
+        if not hwnd:
+            return None
+        return content_rect(hwnd)
+
+    def _place(self):
+        rect = self._mira_rect()
+        if not rect:
+            return
+        x0, y0, cw, ch = rect
+        x = int(x0 + cw - self.cfg['right'] - W)
+        y = int(y0 + ch - self.cfg['bottom'] - H)
+        if (x, y) == self.pos:
+            return
+        self.pos = (x, y)
+        try:
+            self.root.geometry('%dx%d+%d+%d' % (W, H, x, y))
+        except tk.TclError:
+            pass
+
+    def _sample_bg(self, force=False):
+        now = time.time()
+        if not force and now - self.last_bg_sample < 2.0:
+            return
+        self.last_bg_sample = now
+        hwnd = self.hwnd_mira
+        if hwnd:
+            try:
+                if user32.GetForegroundWindow() != hwnd and user32.GetForegroundWindow() != self.root.winfo_id():
+                    return
+            except Exception:
+                pass
+        color = sample_bg(self.pos[0], self.pos[1])
+        if color and color != self.bg:
+            self.bg = color
+            self._apply_bg()
+            self._draw()
+
+    def _follow(self):
+        try:
+            if not self.dragging:
+                self._place()
+                self._sample_bg()
+        except Exception:
+            pass
+        self.root.after(200, self._follow)
+
+    # ---------- drawing ----------
+    def _clear(self):
+        self.cv.delete('all')
+
+    def _draw(self):
+        self._clear()
+        cx = cy = W / 2.0
+        dark = self._is_dark_bg()
+
+        if self.state == 'recording':
+            self.cv.create_oval(1.5, 1.5, W - 1.5, H - 1.5, fill='#e5484d', outline='')
+            self._rounded_poly(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, 2.2, fill='white')
+            return
+
+        if self.state == 'busy':
+            track = '#3a3d42' if dark else '#e3e6eb'
+            spin = '#7c97ff' if dark else '#4f6ef7'
+            self.cv.create_arc(cx - 9.5, cy - 9.5, cx + 9.5, cy + 9.5,
+                               start=0, extent=359, style=tk.ARC, outline=track, width=2)
+            self.cv.create_arc(cx - 9.5, cy - 9.5, cx + 9.5, cy + 9.5,
+                               start=self.spin_angle, extent=243, style=tk.ARC, outline=spin, width=2)
+            return
+
+        if dark:
+            color = '#ffffff' if self.hover else '#c9cdd4'
+        else:
+            color = '#2e333b' if self.hover else '#4f545e'
+        lw = 1.7
+
+        # microphone capsule: top arc + bottom arc + two sides
+        self.cv.create_arc(cx - 2.7, cy - 7.5, cx + 2.7, cy - 2.1, start=0, extent=180,
+                           style=tk.ARC, outline=color, width=lw)
+        self.cv.create_arc(cx - 2.7, cy - 3.4, cx + 2.7, cy + 2.0, start=180, extent=180,
+                           style=tk.ARC, outline=color, width=lw)
+        self.cv.create_line(cx - 2.7, cy - 4.8, cx - 2.7, cy - 0.7, fill=color, width=lw, capstyle=tk.ROUND)
+        self.cv.create_line(cx + 2.7, cy - 4.8, cx + 2.7, cy - 0.7, fill=color, width=lw, capstyle=tk.ROUND)
+
+        # cradle (lower half circle)
+        self.cv.create_arc(cx - 6.4, cy - 5.9, cx + 6.4, cy + 6.9, start=180, extent=180,
+                           style=tk.ARC, outline=color, width=1.6)
+        # stem
+        self.cv.create_line(cx, cy + 6.9, cx, cy + 10, fill=color, width=1.6, capstyle=tk.ROUND)
+        # base
+        self.cv.create_line(cx - 3.4, cy + 10, cx + 3.4, cy + 10, fill=color, width=1.6, capstyle=tk.ROUND)
+
+    def _rounded_poly(self, x0, y0, x1, y1, r, **kw):
+        pts = [
+            x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r,
+            x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
+            x0, y1, x0, y1 - r, x0, y0 + r, x0, y0,
+        ]
+        self.cv.create_polygon(pts, smooth=True, splinesteps=10, outline='', **kw)
+
+    def _enter(self, _):
+        self.hover = True
+        self._draw()
+
+    def _leave(self, _):
+        self.hover = False
+        self._draw()
+
+    # ---------- pointer ----------
+    def _press(self, event):
+        if event.num == 3:
+            return 'break'
+        self.press_root = (event.x_root, event.y_root)
+        self.drag_pos = self.pos
+        self.dragging = False
+
+    def _motion(self, event):
+        if not self.press_root or not self.drag_pos:
+            return
+        dx = event.x_root - self.press_root[0]
+        dy = event.y_root - self.press_root[1]
+        if not self.dragging and (abs(dx) > 4 or abs(dy) > 4):
+            self.dragging = True
+        if self.dragging:
+            x = int(self.drag_pos[0] + dx)
+            y = int(self.drag_pos[1] + dy)
+            self.pos = (x, y)
+            self.root.geometry('%dx%d+%d+%d' % (W, H, x, y))
+
+    def _release(self, _):
+        if not self.press_root:
+            return
+        moved = self.dragging
+        self.press_root = None
+        self.drag_pos = None
+        self.dragging = False
+        if moved:
+            self._remember_offset()
+            self.last_bg_sample = 0.0
+        else:
+            self._toggle()
+
+    def _menu(self, event):
+        try:
+            self.menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                self.menu.grab_release()
+            except Exception:
+                pass
+
+    def _remember_offset(self):
+        rect = self._mira_rect()
+        if not rect:
+            return
+        x0, y0, cw, ch = rect
+        self.cfg['right'] = max(0, int(x0 + cw - (self.pos[0] + W)))
+        self.cfg['bottom'] = max(0, int(y0 + ch - (self.pos[1] + H)))
+        common.save_cfg(self.cfg)
+
+    # ---------- state / recording ----------
+    def _set_state(self, state):
+        self.state = state
+        self._draw()
+        if state == 'busy' and self.spin_job is None:
+            self._tick_spin()
+
+    def _tick_spin(self):
+        if self.state != 'busy':
+            self.spin_job = None
+            return
+        self.spin_angle = (self.spin_angle - 14) % 360
+        self._draw()
+        self.spin_job = self.root.after(60, self._tick_spin)
+
+    def _toggle(self):
+        if self.state == 'idle':
+            self._start_recording()
+        elif self.state == 'recording':
+            self._stop_recording()
+
+    def _start_recording(self):
+        try:
+            import sounddevice as sd
+        except Exception:
+            self._toast('缺少录音组件 sounddevice，请重新运行 install.ps1')
+            return
+        self.rec_buf = bytearray()
+        try:
+            dev = sd.query_devices(kind='input')
+            rate = int(round(float(dev.get('default_samplerate', SAMPLE_RATE))))
+            if rate <= 0:
+                rate = SAMPLE_RATE
+            self.rec_rate = rate
+
+            def callback(indata, frames, time_info, status):
+                self.rec_buf.extend(bytes(indata))
+
+            self.rec_stream = sd.RawInputStream(samplerate=rate, channels=1, dtype='int16', callback=callback)
+            self.rec_stream.start()
+        except Exception as exc:
+            self.rec_stream = None
+            self._toast('无法开始录音：' + str(exc)[:60])
+            return
+        self._set_state('recording')
+
+    def _stop_recording(self):
+        stream = self.rec_stream
+        self.rec_stream = None
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+        raw = bytes(self.rec_buf)
+        self.rec_buf = bytearray()
+        fd, path = tempfile.mkstemp(prefix='mira-voice-', suffix='.raw')
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(resample_16k(raw, self.rec_rate))
+        except Exception:
+            self._toast('保存录音失败')
+            self._set_state('idle')
+            return
+        self._set_state('busy')
+        self.spin_angle = 0
+        threading.Thread(target=self._worker, args=(path,), daemon=True).start()
+
+    def _worker(self, path):
+        data = common.transcribe(path)
+        try:
+            os.unlink(path)
+        except Exception:
+            pass
+        self.result_queue.put(data)
+
+    def _poll_results(self):
+        try:
+            while True:
+                data = self.result_queue.get_nowait()
+                self._done(data)
+        except queue.Empty:
+            pass
+        self.root.after(80, self._poll_results)
+
+    def _done(self, data):
+        self._set_state('idle')
+        if data.get('ok') and data.get('text'):
+            self._paste_text(data['text'])
+        else:
+            self._toast(data.get('error') or '没有识别到语音')
+
+    # ---------- paste ----------
+    def _paste_text(self, text):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update()
+        except Exception:
+            pass
+        self.root.after(180, self._send_ctrl_v)
+
+    def _send_ctrl_v(self):
+        try:
+            user32.keybd_event(0x11, 0, 0, 0)
+            time.sleep(0.01)
+            user32.keybd_event(0x56, 0, 0, 0)
+            time.sleep(0.01)
+            user32.keybd_event(0x56, 0, 2, 0)
+            user32.keybd_event(0x11, 0, 2, 0)
+        except Exception as exc:
+            self._toast('粘贴失败：' + str(exc)[:60])
+
+    # ---------- toast ----------
+    def _toast(self, text):
+        self._close_toast()
+        try:
+            t = tk.Toplevel(self.root)
+            t.overrideredirect(True)
+            t.attributes('-topmost', True)
+            lbl = tk.Label(t, text=text, bg='#1f2329', fg='white', padx=10, pady=5,
+                           font=('Microsoft YaHei UI', 9))
+            lbl.pack()
+            t.update_idletasks()
+            tw = t.winfo_reqwidth()
+            tx = max(0, self.pos[0] + W - tw)
+            ty = max(0, self.pos[1] - 42)
+            t.geometry('+%d+%d' % (tx, ty))
+            self.toast_win = t
+            self.toast_job = self.root.after(2800, self._close_toast)
+        except Exception:
+            pass
+
+    def _close_toast(self):
+        if self.toast_job is not None:
+            try:
+                self.root.after_cancel(self.toast_job)
+            except Exception:
+                pass
+            self.toast_job = None
+        if self.toast_win is not None:
+            try:
+                self.toast_win.destroy()
+            except Exception:
+                pass
+            self.toast_win = None
+
+    def _quit(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+
+def main():
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+    VoiceMic()
+    tk.mainloop()
+
+
+if __name__ == '__main__':
+    main()

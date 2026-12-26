@@ -1,0 +1,111 @@
+# Mira 语音输入悬浮按钮
+
+在 Mira 桌面版输入框旁放一个和原生图标同风格的麦克风按钮：点一下开始录音，再点一下结束，自动把识别出的文字粘贴进当前输入框。不需要打开插件页面，不占窗口空间。
+
+支持 **Linux (X11)** 和 **Windows**。
+
+## 功能
+
+- 麦克风按钮悬浮在 Mira 输入框右下角，与展开、发送图标同一水平线、间距均匀
+- 点击开始录音（红色圆 + 白色停止方块），再点结束
+- 识别中显示蓝色旋转弧线，识别完成后自动粘贴到当前焦点输入框
+- 识别失败或没录到声音时弹出提示
+- 按住按钮拖动可调整位置，位置会被记住
+- 右键菜单退出
+- 开机自启动
+
+## 前置条件
+
+本工具复用 Mira 自带的本地语音引擎和模型，不额外下载模型：
+
+1. 已安装 Mira 桌面版
+2. 在 Mira 的 Labs / 设置中启用「语音对话」并选择本地模型（如 X-ASR），让 `~/.mirasim/voice/` 下存在 `runtime-*` 与 `models/*`（首次启用时 Mira 会自动下载）
+3. 系统里有 `node`，或者使用 Mira 自带的可执行文件调用转录脚本均可（脚本会自动查找）
+
+### Linux 额外依赖（以 Debian/Ubuntu/Mint 为例）
+
+```sh
+sudo apt install -y python3-gi gir1.2-gtk-3.0 python3-xlib alsa-utils
+```
+
+需要 X11 会话（Wayland 下全局模拟按键不可用）。
+
+### Windows 额外依赖
+
+- Python 3（安装时勾选 `tcl/tk` 和 `Add Python to PATH`）
+- `install.ps1` 会用 `pip install --user sounddevice` 安装录音组件
+- 无需安装 node：会优先用 Mira 自带的 `Mira.exe`（以 `ELECTRON_RUN_AS_NODE=1` 方式）运行转录脚本，找不到时再找 PATH 里的 node
+
+## 安装
+
+### Linux
+
+```sh
+git clone https://github.com/FlyingDriver/mira-voice-input.git
+cd mira-voice-input
+sh install.sh
+```
+
+安装脚本会复制到 `~/.local/share/mira-voice-input`，写入 `~/.config/autostart/mira-voice-mic.desktop` 并立即启动。
+
+卸载：
+
+```sh
+sh install.sh --uninstall
+```
+
+### Windows
+
+```powershell
+git clone https://github.com/FlyingDriver/mira-voice-input.git
+cd mira-voice-input
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+也可以直接双击 `install.bat`。脚本会复制到 `%LOCALAPPDATA%\MiraVoiceInput`，在「启动」文件夹创建 `mira-voice-mic.vbs` 开机自启，并立即启动。
+
+卸载：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
+```
+
+## 使用
+
+| 操作 | 效果 |
+|---|---|
+| 左键点一下 | 开始录音（红色圆 + 白色方块） |
+| 再点一下 | 结束录音并显示旋转弧线开始识别 |
+| 识别完成 | 文字自动粘贴进当前输入框 |
+| 按住拖动 | 移动按钮位置（相对于 Mira 窗口右下角保存到 `~/.config/mira-voice-mic.json`） |
+| 右键 | 弹出「退出语音输入」 |
+
+默认位置是 Mira 窗口内容区右下角向内 `right=262, bottom=78`（像素），即输入框右侧、展开按钮左边。如果不同系统版本下位置有点偏，拖一次就会记住。
+
+## 目录结构
+
+```
+voice_mic.py        入口，按系统分发
+overlay_linux.py    Linux GTK3 + Xlib 悬浮按钮、arecord 录音、XTest 粘贴
+overlay_windows.py  Windows tkinter 悬浮按钮、sounddevice 录音、SendInput 粘贴
+common.py           配置读写、调用 transcribe.mjs（自动找 node / Mira 程序）
+transcribe.mjs      用 Mira 本地 sherpa-onnx 运行时和模型做离线语音识别
+install.sh          Linux 安装/卸载
+install.ps1         Windows 安装/卸载
+install.bat         Windows 双击安装入口（包装 install.ps1）
+```
+
+## 常见问题
+
+- **提示「Mira 本机语音运行时未安装」**：先在 Mira 中启用一次语音对话本地模型，让 Mira 下载好运行时和模型。
+- **提示「找不到 node 或 Mira 程序」**：安装 Node.js，或确认 Mira 安装在默认位置（Windows `%LOCALAPPDATA%\Programs\Mira\Mira.exe`，Linux `/opt/Mira/mirasim-desktop.bin`）。
+- **没有识别到语音**：检查系统默认麦克风是否正常、录音时是否说话足够清楚；按钮右下角/左下角会弹出通知。
+- **想换模型**：Mira 的 `~/.mirasim/chat/talk-settings.json` 里选择本地模型，本工具会跟随 Mira 的设置。
+
+## English
+
+A tiny floating microphone button for the Mira desktop app on Linux (X11) and Windows. Click to start recording, click again to stop; the local Mira speech runtime transcribes it offline and pastes the text into the focused input. See install commands above.
+
+## License
+
+MIT
