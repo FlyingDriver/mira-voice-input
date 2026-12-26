@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 *.raw
 dist-plugin/
+voice-mic.log

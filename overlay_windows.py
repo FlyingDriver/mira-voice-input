@@ -2,6 +2,7 @@
 import os
 import sys
 import time
+import json
 import array
 import queue
 import tempfile
@@ -172,6 +173,7 @@ class VoiceMic:
         self.drag_pos = None
         self.dragging = False
         self.pos = (100, 100)
+        self.visible = True
         self.hwnd_mira = None
         self.bg = (255, 255, 255)
         self.last_bg_sample = 0.0
@@ -249,7 +251,14 @@ class VoiceMic:
     def _place(self):
         rect = self._mira_rect()
         if not rect:
+            if self.visible:
+                self.visible = False
+                self.root.withdraw()
             return
+        if not self.visible:
+            self.visible = True
+            self.root.deiconify()
+            self._make_noactivate()
         x0, y0, cw, ch = rect
         x = int(x0 + cw - self.cfg['right'] - W)
         y = int(y0 + ch - self.cfg['bottom'] - H)
@@ -445,6 +454,7 @@ class VoiceMic:
             self.rec_stream = None
             self._toast('无法开始录音：' + str(exc)[:60])
             return
+        common.log('开始录音 rate=' + str(self.rec_rate))
         self._set_state('recording')
 
     def _stop_recording(self):
@@ -466,6 +476,7 @@ class VoiceMic:
             self._toast('保存录音失败')
             self._set_state('idle')
             return
+        common.log('结束录音 ' + str(len(raw)) + ' bytes')
         self._set_state('busy')
         self.spin_angle = 0
         threading.Thread(target=self._worker, args=(path,), daemon=True).start()
@@ -489,6 +500,7 @@ class VoiceMic:
 
     def _done(self, data):
         self._set_state('idle')
+        common.log('识别结果 ' + json.dumps(data, ensure_ascii=False))
         if data.get('ok') and data.get('text'):
             self._paste_text(data['text'])
         else:
@@ -564,6 +576,7 @@ def main():
             ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
+    common.log('启动')
     VoiceMic()
     tk.mainloop()
 

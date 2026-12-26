@@ -4,11 +4,21 @@ import sys
 import json
 import shutil
 import subprocess
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRANSCRIBE = os.path.join(HERE, 'transcribe.mjs')
 CONFIG_PATH = os.path.expanduser('~/.config/mira-voice-mic.json')
 DEFAULT_CFG = {'right': 262, 'bottom': 78}
+LOG_PATH = os.path.join(HERE, 'voice-mic.log')
+
+
+def log(msg):
+    try:
+        with open(LOG_PATH, 'a', encoding='utf-8') as f:
+            f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + str(msg) + '\n')
+    except Exception:
+        pass
 
 
 def load_cfg():

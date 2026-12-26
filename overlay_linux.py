@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import json
 import math
 import threading
 import tempfile
@@ -33,6 +34,7 @@ class VoiceMic:
         self.rec_file = None
         self.rec_path = None
         self.state = 'idle'
+        self.visible = True
         self._build_ui()
         GLib.timeout_add(120, self.initial_position)
         GLib.timeout_add(1000, self.follow_timer)
@@ -124,7 +126,13 @@ class VoiceMic:
     def place(self):
         geom = self.find_mira()
         if not geom:
+            if self.visible:
+                self.visible = False
+                self.win.hide()
             return
+        if not self.visible:
+            self.visible = True
+            self.win.show_all()
         cx, cy, cw, ch = geom
         x = cx + cw - self.cfg['right'] - W
         y = cy + ch - self.cfg['bottom'] - H
@@ -308,6 +316,7 @@ class VoiceMic:
         self.rec_proc = proc
         self.rec_file = f
         self.rec_path = path
+        common.log('开始录音 ' + path)
         self.set_state('recording')
 
     def stop_recording(self):
@@ -334,6 +343,13 @@ class VoiceMic:
                 f.close()
             except Exception:
                 pass
+        size = 0
+        if path:
+            try:
+                size = os.path.getsize(path)
+            except Exception:
+                pass
+        common.log('结束录音 ' + str(size) + ' bytes')
         self.set_state('busy')
         self.spin_angle = 0.0
         if self.spin_timer is None:
@@ -356,6 +372,7 @@ class VoiceMic:
             GLib.source_remove(self.spin_timer)
             self.spin_timer = None
         self.set_state('idle')
+        common.log('识别结果 ' + json.dumps(data, ensure_ascii=False))
         if data.get('ok') and data.get('text'):
             self.paste_text(data['text'])
         else:
@@ -383,6 +400,7 @@ class VoiceMic:
 
 
 def main():
+    common.log('启动')
     VoiceMic()
     Gtk.main()
 

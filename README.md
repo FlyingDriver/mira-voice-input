@@ -82,6 +82,20 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 
 默认位置是 Mira 窗口内容区右下角向内 `right=262, bottom=78`（像素），即输入框右侧、展开按钮左边。如果不同系统版本下位置有点偏，拖一次就会记住。
 
+## 生命周期
+
+它是一个独立的小进程，不和 Mira 进程绑定：
+
+- 开机（登录桌面）时由系统自启动项拉起：Linux 是 `~/.config/autostart/mira-voice-mic.desktop`，Windows 是「启动」文件夹里的 `mira-voice-mic.vbs`
+- 运行期间每 0.2~1 秒查找一次 Mira 窗口：找到就定位显示，Mira 关闭或最小化时按钮自动隐藏，Mira 再次打开时自动出现
+- 退出 Mira 不会结束这个进程，它会在后台等待 Mira 重新出现；重启 Mira 不需要手动重启按钮
+- 右键「退出语音输入」会结束进程，直到下次登录（或手动运行 `voice_mic.py`）才会再次启动
+- 卸载：Linux 执行 `sh install.sh --uninstall`，Windows 执行 `install.ps1 -Uninstall`，会同时删除自启动项
+
+## 日志
+
+运行日志写在程序目录下的 `voice-mic.log`（Linux `~/.local/share/mira-voice-input/voice-mic.log`，Windows `%LOCALAPPDATA%\MiraVoiceInput\voice-mic.log`），记录每次录音大小和识别结果，排查问题时看它。
+
 ## 目录结构
 
 ```
