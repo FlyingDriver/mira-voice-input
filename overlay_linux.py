@@ -2,6 +2,7 @@
 import os
 import json
 import math
+import time
 import threading
 import tempfile
 import subprocess
@@ -35,6 +36,7 @@ class VoiceMic:
         self.rec_path = None
         self.state = 'idle'
         self.visible = True
+        self.missing_since = None
         self._build_ui()
         GLib.timeout_add(120, self.initial_position)
         GLib.timeout_add(1000, self.follow_timer)
@@ -123,30 +125,59 @@ class VoiceMic:
         except Exception:
             return self.win.get_position()
 
-    def place(self):
-        geom = self.find_mira()
-        if not geom:
-            if self.visible:
-                self.visible = False
-                self.win.hide()
-            return
+    def _show(self):
         if not self.visible:
             self.visible = True
             self.win.show_all()
+
+    def _hide(self):
+        if self.visible:
+            self.visible = False
+            self.win.hide()
+
+    def place(self, geom=None):
+        if geom is None:
+            geom = self.find_mira()
+        if not geom:
+            self._hide()
+            return False
+        self._show()
         cx, cy, cw, ch = geom
         x = cx + cw - self.cfg['right'] - W
         y = cy + ch - self.cfg['bottom'] - H
         sx, sy = self.self_rect()
         if abs(sx - x) > 1 or abs(sy - y) > 1:
             self.win.move(int(x), int(y))
+        return True
 
     def initial_position(self):
-        self.place()
+        self.follow_timer()
         return False
 
     def follow_timer(self):
-        if not self.dragging:
-            self.place()
+        if self.dragging:
+            return True
+        geom = self.find_mira()
+        if geom:
+            self.missing_since = None
+            self.place(geom)
+            return True
+        self._hide()
+        if common.mira_runtime_running():
+            self.missing_since = None
+        else:
+            now = time.time()
+            if self.missing_since is None:
+                self.missing_since = now
+            elif now - self.missing_since >= 5.0:
+                common.log('Mira 已退出，结束')
+                if self.rec_proc is not None:
+                    try:
+                        self.rec_proc.terminate()
+                    except Exception:
+                        pass
+                Gtk.main_quit()
+                return False
         return True
 
     def remember_offset(self):

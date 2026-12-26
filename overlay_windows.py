@@ -174,6 +174,7 @@ class VoiceMic:
         self.dragging = False
         self.pos = (100, 100)
         self.visible = True
+        self.missing_since = None
         self.hwnd_mira = None
         self.bg = (255, 255, 255)
         self.last_bg_sample = 0.0
@@ -248,27 +249,35 @@ class VoiceMic:
             return None
         return content_rect(hwnd)
 
-    def _place(self):
-        rect = self._mira_rect()
-        if not rect:
-            if self.visible:
-                self.visible = False
-                self.root.withdraw()
-            return
+    def _show(self):
         if not self.visible:
             self.visible = True
             self.root.deiconify()
             self._make_noactivate()
+
+    def _hide(self):
+        if self.visible:
+            self.visible = False
+            self.root.withdraw()
+
+    def _place(self, rect=None):
+        if rect is None:
+            rect = self._mira_rect()
+        if not rect:
+            self._hide()
+            return False
+        self._show()
         x0, y0, cw, ch = rect
         x = int(x0 + cw - self.cfg['right'] - W)
         y = int(y0 + ch - self.cfg['bottom'] - H)
         if (x, y) == self.pos:
-            return
+            return True
         self.pos = (x, y)
         try:
             self.root.geometry('%dx%d+%d+%d' % (W, H, x, y))
         except tk.TclError:
             pass
+        return True
 
     def _sample_bg(self, force=False):
         now = time.time()
@@ -291,8 +300,23 @@ class VoiceMic:
     def _follow(self):
         try:
             if not self.dragging:
-                self._place()
-                self._sample_bg()
+                rect = self._mira_rect()
+                if rect:
+                    self.missing_since = None
+                    self._place(rect)
+                    self._sample_bg()
+                else:
+                    self._hide()
+                    if common.mira_runtime_running():
+                        self.missing_since = None
+                    else:
+                        now = time.time()
+                        if self.missing_since is None:
+                            self.missing_since = now
+                        elif now - self.missing_since >= 5.0:
+                            common.log('Mira 已退出，结束')
+                            self.root.destroy()
+                            return
         except Exception:
             pass
         self.root.after(200, self._follow)

@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TRANSCRIBE = os.path.join(HERE, 'transcribe.mjs')
 CONFIG_PATH = os.path.expanduser('~/.config/mira-voice-mic.json')
 DEFAULT_CFG = {'right': 262, 'bottom': 78}
+LOCK_PATH = os.path.join(os.path.dirname(CONFIG_PATH), 'mira-voice-mic.lock')
 LOG_PATH = os.path.join(HERE, 'voice-mic.log')
 
 
@@ -81,3 +82,42 @@ def transcribe(raw_path, timeout=90):
     except Exception as exc:
         return {'ok': False, 'error': str(exc)}
     return {'ok': False, 'error': '识别失败'}
+
+
+def mira_runtime_running():
+    home = (os.environ.get('MIRASIM_HOME') or '').strip() or os.path.expanduser('~/.mirasim')
+    run_dir = os.path.join(home, 'run')
+    try:
+        for name in os.listdir(run_dir):
+            if name.startswith('local-') and name.endswith('.token'):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def acquire_single_instance():
+    try:
+        os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+        f = open(LOCK_PATH, 'w')
+    except Exception:
+        return None
+    try:
+        if sys.platform == 'win32':
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except Exception:
+        try:
+            f.close()
+        except Exception:
+            pass
+        return None
+    try:
+        f.write(str(os.getpid()))
+        f.flush()
+    except Exception:
+        pass
+    return f

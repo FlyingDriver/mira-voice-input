@@ -12,7 +12,7 @@
 - 识别失败或没录到声音时弹出提示
 - 按住按钮拖动可调整位置，位置会被记住
 - 右键菜单退出
-- 开机自启动
+- 生命周期跟随 Mira：Mira 启动时自动出现，退出后自动结束
 
 ## 前置条件
 
@@ -46,7 +46,7 @@ cd mira-voice-input
 sh install.sh
 ```
 
-安装脚本会复制到 `~/.local/share/mira-voice-input`，写入 `~/.config/autostart/mira-voice-mic.desktop` 并立即启动。
+安装脚本会复制到 `~/.local/share/mira-voice-input`，注册 systemd 用户级 path/service 单元（`~/.config/systemd/user/mira-voice-input.{path,service}`），无需登录自启动项。
 
 卸载：
 
@@ -62,7 +62,7 @@ cd mira-voice-input
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-也可以直接双击 `install.bat`。脚本会复制到 `%LOCALAPPDATA%\MiraVoiceInput`，在「启动」文件夹创建 `mira-voice-mic.vbs` 开机自启，并立即启动。
+也可以直接双击 `install.bat`。脚本会复制到 `%LOCALAPPDATA%\MiraVoiceInput`，在「启动」文件夹创建轻量监视脚本 `mira-voice-input-watch.vbs`（只在 Mira 运行时拉起按钮，Mira 退出后按钮自动结束）。
 
 卸载：
 
@@ -78,19 +78,20 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 | 再点一下 | 结束录音并显示旋转弧线开始识别 |
 | 识别完成 | 文字自动粘贴进当前输入框 |
 | 按住拖动 | 移动按钮位置（相对于 Mira 窗口右下角保存到 `~/.config/mira-voice-mic.json`） |
-| 右键 | 弹出「退出语音输入」 |
+| 右键 | 弹出「退出语音输入」（结束当前按钮进程） |
 
 默认位置是 Mira 窗口内容区右下角向内 `right=262, bottom=78`（像素），即输入框右侧、展开按钮左边。如果不同系统版本下位置有点偏，拖一次就会记住。
 
 ## 生命周期
 
-它是一个独立的小进程，不和 Mira 进程绑定：
+按钮的生命周期跟随 Mira 进程，不需要登录自启动，也不需要手动关闭：
 
-- 开机（登录桌面）时由系统自启动项拉起：Linux 是 `~/.config/autostart/mira-voice-mic.desktop`，Windows 是「启动」文件夹里的 `mira-voice-mic.vbs`
-- 运行期间每 0.2~1 秒查找一次 Mira 窗口：找到就定位显示，Mira 关闭或最小化时按钮自动隐藏，Mira 再次打开时自动出现
-- 退出 Mira 不会结束这个进程，它会在后台等待 Mira 重新出现；重启 Mira 不需要手动重启按钮
-- 右键「退出语音输入」会结束进程，直到下次登录（或手动运行 `voice_mic.py`）才会再次启动
-- 卸载：Linux 执行 `sh install.sh --uninstall`，Windows 执行 `install.ps1 -Uninstall`，会同时删除自启动项
+- Mira 启动后会在 `~/.mirasim/run/` 写入 `local-<端口>.token`（Mira 的本地服务运行标志），退出时删除该文件
+- Linux：安装时注册 systemd 用户级 path 单元 `mira-voice-input.path` 监听这个文件，文件出现时自动启动 `mira-voice-input.service`；按钮进程发现 Mira 窗口消失且标志文件被删后 5 秒内自动退出
+- Windows：安装时在「启动」文件夹放一个很小的 VBS 监视器，轮询同一个标志文件，在 Mira 运行时启动按钮、Mira 退出后按钮自行结束；监视器本身不显示窗口
+- Mira 最小化时按钮自动隐藏，恢复窗口时重新出现
+- 右键「退出语音输入」会结束当前按钮进程，下次 Mira 重启时自动再来
+- 卸载：Linux 执行 `sh install.sh --uninstall`，Windows 执行 `install.ps1 -Uninstall`，会同时移除 systemd 单元/监视脚本
 
 ## 日志
 
