@@ -456,27 +456,58 @@ class VoiceMic:
             self._apply_bg()
             self._draw()
 
+    def _mira_in_front(self, hwnd):
+        if not hwnd or not user32.IsWindow(hwnd):
+            return False
+        if user32.IsIconic(hwnd) or not user32.IsWindowVisible(hwnd):
+            return False
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return False
+        if fg == hwnd:
+            return True
+        try:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+            if pid.value == os.getpid():
+                return True
+            mpid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(mpid))
+            if pid.value == mpid.value:
+                return True
+            cur = fg
+            for _ in range(4):
+                cur = user32.GetWindow(cur, 4)
+                if not cur:
+                    break
+                if cur == hwnd:
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _follow(self):
         try:
             if not self.dragging:
                 rect = self._mira_rect()
-                if rect:
+                if rect and self._mira_in_front(self.hwnd_mira):
                     self.missing_since = None
                     self._place(rect)
                     self._sample_bg()
                 else:
                     self._hide()
-                    if common.mira_runtime_running():
-                        self.missing_since = None
-                    else:
-                        now = time.time()
-                        if self.missing_since is None:
-                            self.missing_since = now
-                        elif now - self.missing_since >= 5.0:
-                            common.log('Mira 已退出，结束')
-                            self._stop.set()
-                            self.root.destroy()
-                            return
+                    if rect is None:
+                        if common.mira_runtime_running():
+                            self.missing_since = None
+                        else:
+                            now = time.time()
+                            if self.missing_since is None:
+                                self.missing_since = now
+                            elif now - self.missing_since >= 5.0:
+                                common.log('Mira 已退出，结束')
+                                self._stop.set()
+                                self.root.destroy()
+                                return
         except Exception:
             pass
         self.root.after(200, self._follow)

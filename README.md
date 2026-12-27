@@ -89,7 +89,7 @@ Windows 上按钮会通过 UI Automation 实时找到输入框那一排的「展
 - Mira 启动后会在 `~/.mirasim/run/` 写入 `local-<端口>.token`（Mira 的本地服务运行标志），退出时删除该文件
 - Linux：安装时注册 systemd 用户级 path 单元 `mira-voice-input.path` 监听这个文件，文件出现时自动启动 `mira-voice-input.service`；按钮进程发现 Mira 窗口消失且标志文件被删后 5 秒内自动退出
 - Windows：安装时在「启动」文件夹放一个很小的 VBS 监视器，轮询同一个标志文件，在 Mira 运行时启动按钮、Mira 退出后按钮自行结束；监视器本身不显示窗口
-- Mira 最小化时按钮自动隐藏，恢复窗口时重新出现
+- Mira 最小化时按钮自动隐藏，恢复窗口时重新出现；Windows 上 Mira 被其他窗口遮挡或切到其他应用时按钮也会隐藏，回到前台时重新出现
 - 右键「退出语音输入」会结束当前按钮进程，下次 Mira 重启时自动再来
 - 卸载：Linux 执行 `sh install.sh --uninstall`，Windows 执行 `install.ps1 -Uninstall`，会同时移除 systemd 单元/监视脚本
 
