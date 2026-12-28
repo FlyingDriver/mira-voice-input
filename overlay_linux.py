@@ -167,9 +167,41 @@ class VoiceMic:
             pass
         return None
 
+    def _window_minimized(self, wid):
+        try:
+            w = self.xd.create_resource_object('window', wid)
+            prop = w.get_full_property(self.xd.intern_atom('WM_STATE'), X.AnyPropertyType)
+            if prop is not None and prop.value is not None and len(prop.value):
+                if int(prop.value[0]) == 3:
+                    return True
+            prop = w.get_full_property(self.xd.intern_atom('_NET_WM_STATE'), X.AnyPropertyType)
+            if prop is not None and prop.value is not None:
+                if self.xd.intern_atom('_NET_WM_STATE_HIDDEN') in prop.value:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _window_on_current_desktop(self, wid):
+        try:
+            w = self.xd.create_resource_object('window', wid)
+            prop = w.get_full_property(self.xd.intern_atom('_NET_WM_DESKTOP'), X.AnyPropertyType)
+            if prop is not None and prop.value is not None and len(prop.value):
+                desk = int(prop.value[0])
+                if desk != 0xFFFFFFFF:
+                    cur = self.xd.screen().root.get_full_property(self.xd.intern_atom('_NET_CURRENT_DESKTOP'), X.AnyPropertyType)
+                    if cur is not None and cur.value is not None and len(cur.value):
+                        if int(cur.value[0]) != desk:
+                            return False
+        except Exception:
+            pass
+        return True
+
     def mira_in_front(self):
         xid = self.mira_xid
         if not xid:
+            return False
+        if self._window_minimized(xid) or not self._window_on_current_desktop(xid):
             return False
         active = self._active_window()
         if active is None:
