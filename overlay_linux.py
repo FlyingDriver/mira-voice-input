@@ -42,6 +42,7 @@ class VoiceMic:
         self.state = 'idle'
         self.visible = True
         self.missing_since = None
+        self.mira_xid = None
         self._build_ui()
         GLib.timeout_add(120, self.initial_position)
         GLib.timeout_add(1000, self.follow_timer)
@@ -93,6 +94,7 @@ class VoiceMic:
         self.win.show_all()
 
     def find_mira(self):
+        self.mira_xid = None
         try:
             root = self.xd.screen().root
             atom = self.xd.intern_atom('_NET_WM_NAME')
@@ -114,12 +116,81 @@ class VoiceMic:
                     a = w.get_attributes()
                     if a.map_state != X.IsViewable:
                         continue
+                    self.mira_xid = w.id
                     return (g.x + 16, g.y + 10, g.width - 32, g.height - 42)
                 except Exception:
                     continue
         except Exception:
             pass
         return None
+
+    def _window_pid(self, wid):
+        try:
+            w = self.xd.create_resource_object('window', wid)
+            prop = w.get_full_property(self.xd.intern_atom('_NET_WM_PID'), X.AnyPropertyType)
+            if prop is not None and prop.value is not None and len(prop.value):
+                return int(prop.value[0])
+        except Exception:
+            pass
+        return None
+
+    def _window_in_hierarchy(self, wid, target):
+        try:
+            cur = wid
+            for _ in range(8):
+                if not cur:
+                    return False
+                if cur == target:
+                    return True
+                w = self.xd.create_resource_object('window', cur)
+                parent = w.query_tree().parent
+                cur = parent.id if parent else 0
+        except Exception:
+            pass
+        return False
+
+    def _active_window(self):
+        try:
+            root = self.xd.screen().root
+            atom = self.xd.intern_atom('_NET_ACTIVE_WINDOW')
+            prop = root.get_full_property(atom, X.AnyPropertyType)
+            if prop is not None and prop.value is not None and len(prop.value):
+                return int(prop.value[0])
+        except Exception:
+            pass
+        try:
+            f = self.xd.get_input_focus().focus
+            fid = getattr(f, 'id', None)
+            if fid and fid > 1:
+                return fid
+        except Exception:
+            pass
+        return None
+
+    def mira_in_front(self):
+        xid = self.mira_xid
+        if not xid:
+            return False
+        active = self._active_window()
+        if active is None:
+            return True
+        if active == 0:
+            return False
+        if active == xid or self._window_in_hierarchy(active, xid) or self._window_in_hierarchy(xid, active):
+            return True
+        try:
+            self_xid = self.win.get_window().get_xid()
+            if active == self_xid or self._window_in_hierarchy(active, self_xid):
+                return True
+        except Exception:
+            pass
+        apid = self._window_pid(active)
+        if apid is not None and apid == os.getpid():
+            return True
+        mpid = self._window_pid(xid)
+        if apid is not None and mpid is not None and apid == mpid:
+            return True
+        return False
 
     def self_rect(self):
         try:
@@ -261,7 +332,7 @@ class VoiceMic:
     def place(self, geom=None):
         if geom is None:
             geom = self.find_mira()
-        if not geom:
+        if not geom or not self.mira_in_front():
             self._hide()
             return False
         self._show()
@@ -281,26 +352,27 @@ class VoiceMic:
         if self.dragging:
             return True
         geom = self.find_mira()
-        if geom:
+        if geom and self.mira_in_front():
             self.missing_since = None
             self.place(geom)
             return True
         self._hide()
-        if common.mira_runtime_running():
-            self.missing_since = None
-        else:
-            now = time.time()
-            if self.missing_since is None:
-                self.missing_since = now
-            elif now - self.missing_since >= 5.0:
-                common.log('Mira 已退出，结束')
-                if self.rec_proc is not None:
-                    try:
-                        self.rec_proc.terminate()
-                    except Exception:
-                        pass
-                Gtk.main_quit()
-                return False
+        if geom is None:
+            if common.mira_runtime_running():
+                self.missing_since = None
+            else:
+                now = time.time()
+                if self.missing_since is None:
+                    self.missing_since = now
+                elif now - self.missing_since >= 5.0:
+                    common.log('Mira 已退出，结束')
+                    if self.rec_proc is not None:
+                        try:
+                            self.rec_proc.terminate()
+                        except Exception:
+                            pass
+                    Gtk.main_quit()
+                    return False
         return True
 
     def remember_offset(self):
