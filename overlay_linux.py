@@ -343,6 +343,8 @@ class VoiceMic:
                     icon_px += 1
             if icon_px < 30:
                 continue
+            if yb < 4 or yb >= h - 4:
+                continue
             mid = (xa + xb) // 2
             contrast = abs((lum(mid, yb - 4) + lum(mid, yb + 4)) / 2.0 - lum(mid, yb))
             cands.append((contrast, -(x0 + xr), x0 + xr, y0 + yb))
@@ -381,6 +383,13 @@ class VoiceMic:
         return False
 
     def follow_timer(self):
+        try:
+            return self._follow()
+        except Exception as exc:
+            common.log('跟随出错: ' + repr(exc))
+            return True
+
+    def _follow(self):
         if self.dragging:
             return True
         geom = self.find_mira()
