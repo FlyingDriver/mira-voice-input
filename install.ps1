@@ -1,7 +1,7 @@
 ﻿param([switch]$Uninstall)
 
 $ErrorActionPreference = 'Stop'
-$Dest = Join-Path $env:LOCALAPPDATA 'Programs\Mira\mira-voice-input'
+$Dest = Join-Path $env:LOCALAPPDATA 'MiraVoiceInput'
 $Watch = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\mira-voice-input-watch.vbs'
 $LegacyWatch = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\mira-voice-mic.vbs'
 

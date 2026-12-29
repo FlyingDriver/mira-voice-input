@@ -62,7 +62,7 @@ cd mira-voice-input
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-也可以直接双击 `install.bat`。脚本会复制到 `%LOCALAPPDATA%\Programs\Mira\mira-voice-input`，在「启动」文件夹创建轻量监视脚本 `mira-voice-input-watch.vbs`（只在 Mira 运行时拉起按钮，Mira 退出后按钮自动结束）。
+也可以直接双击 `install.bat`。脚本会复制到 `%LOCALAPPDATA%\MiraVoiceInput`（放在 Mira 安装目录之外，Mira 自动更新不会清掉），在「启动」文件夹创建轻量监视脚本 `mira-voice-input-watch.vbs`（只在 Mira 运行时拉起按钮，Mira 退出后按钮自动结束）。
 
 卸载：
 
@@ -95,7 +95,7 @@ Windows 上按钮会通过 UI Automation 实时找到输入框那一排的「展
 
 ## 日志
 
-运行日志写在程序目录下的 `voice-mic.log`（Linux `~/.local/share/mira-voice-input/voice-mic.log`，Windows `%LOCALAPPDATA%\Programs\Mira\mira-voice-input\voice-mic.log`），记录每次录音大小和识别结果，排查问题时看它。
+运行日志写在程序目录下的 `voice-mic.log`（Linux `~/.local/share/mira-voice-input/voice-mic.log`，Windows `%LOCALAPPDATA%\MiraVoiceInput\voice-mic.log`），记录每次录音大小和识别结果，排查问题时看它。
 
 ## 目录结构
 
